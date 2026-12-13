@@ -53,6 +53,8 @@ struct FileDlgData : public MZeroedObject
 	HANDLE hNotifyEvent;
 	HICON hIcon, hIconFolder;
 	wchar_t **files;
+	HBITMAP hbmPreview;
+	int previewShift;
 	int send;
 	int closeIfFileChooseCancelled;
 	int resumeBehaviour;

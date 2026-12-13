@@ -33,6 +33,99 @@ struct FileSendData
 	wchar_t** const ppFiles;
 };
 
+#define MAX_PREVIEW_FILESIZE (64 * 1024 * 1024)
+
+static void FreePreview(HWND hwndDlg, FileDlgData *dat)
+{
+	if (dat->hbmPreview == nullptr)
+		return;
+
+	SendDlgItemMessage(hwndDlg, IDC_PREVIEW, STM_SETIMAGE, IMAGE_BITMAP, 0);
+	DeleteObject(dat->hbmPreview);
+	dat->hbmPreview = nullptr;
+}
+
+// moves all controls located below the preview area, so the preview can be shown or hidden
+static void ShiftControlsBelowPreview(HWND hwndDlg, int dy)
+{
+	HWND hwndPreview = GetDlgItem(hwndDlg, IDC_PREVIEW);
+	RECT rcPreview;
+	GetWindowRect(hwndPreview, &rcPreview);
+	MapWindowPoints(nullptr, hwndDlg, (POINT*)&rcPreview, 2);
+
+	for (HWND hwnd = GetWindow(hwndDlg, GW_CHILD); hwnd; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
+		if (hwnd == hwndPreview)
+			continue;
+
+		RECT rc;
+		GetWindowRect(hwnd, &rc);
+		MapWindowPoints(nullptr, hwndDlg, (POINT*)&rc, 2);
+		if (rc.top >= rcPreview.top)
+			SetWindowPos(hwnd, nullptr, rc.left, rc.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+
+	RECT rcWnd;
+	GetWindowRect(hwndDlg, &rcWnd);
+	int width = rcWnd.right - rcWnd.left, height = rcWnd.bottom - rcWnd.top + dy;
+
+	// keep the dialog centered on its monitor, otherwise the bottom buttons may leave the screen
+	MONITORINFO mi = { sizeof(mi) };
+	if (GetMonitorInfo(MonitorFromWindow(hwndDlg, MONITOR_DEFAULTTONEAREST), &mi)) {
+		int x = (mi.rcWork.left + mi.rcWork.right - width) / 2;
+		int y = (mi.rcWork.top + mi.rcWork.bottom - height) / 2;
+		SetWindowPos(hwndDlg, nullptr, max(x, mi.rcWork.left), max(y, mi.rcWork.top), width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+	else SetWindowPos(hwndDlg, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void UpdatePreview(HWND hwndDlg, FileDlgData *dat)
+{
+	HWND hwndPreview = GetDlgItem(hwndDlg, IDC_PREVIEW);
+	HBITMAP hbm = nullptr;
+
+	// only a single regular file can be previewed
+	if (dat->files && dat->files[0] && !dat->files[1]) {
+		struct _stati64 statbuf;
+		if (_wstat64(dat->files[0], &statbuf) == 0 && !(statbuf.st_mode & _S_IFDIR) && statbuf.st_size > 0 && statbuf.st_size <= MAX_PREVIEW_FILESIZE) {
+			hbm = Image_Load(dat->files[0]);
+			if (hbm) {
+				RECT rc;
+				GetClientRect(hwndPreview, &rc);
+				HBITMAP hbmScaled = Image_Resize(hbm, RESIZEBITMAP_KEEP_PROPORTIONS | RESIZEBITMAP_FLAG_DONT_GROW, rc.right - 4, rc.bottom - 4);
+				if (hbmScaled != hbm) {
+					DeleteObject(hbm);
+					hbm = hbmScaled;
+				}
+			}
+		}
+	}
+
+	FreePreview(hwndDlg, dat);
+
+	if (hbm) {
+		dat->hbmPreview = hbm;
+		SendMessage(hwndPreview, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)hbm);
+		if (!dat->previewShift) {
+			RECT rc = { 0, 0, 0, 4 };
+			MapDialogRect(hwndDlg, &rc);
+
+			RECT rcPreview;
+			GetWindowRect(hwndPreview, &rcPreview);
+			dat->previewShift = rcPreview.bottom - rcPreview.top + rc.bottom;
+			ShiftControlsBelowPreview(hwndDlg, dat->previewShift);
+		}
+		ShowWindow(hwndPreview, SW_SHOW);
+		InvalidateRect(hwndPreview, nullptr, TRUE);
+	}
+	else {
+		ShowWindow(hwndPreview, SW_HIDE);
+		if (dat->previewShift) {
+			ShiftControlsBelowPreview(hwndDlg, -dat->previewShift);
+			dat->previewShift = 0;
+		}
+	}
+}
+
 static void SetFileListAndSizeControls(HWND hwndDlg, FileDlgData *dat)
 {
 	int fileCount = 0, dirCount = 0, i;
@@ -71,6 +164,7 @@ static void SetFileListAndSizeControls(HWND hwndDlg, FileDlgData *dat)
 	else SetDlgItemText(hwndDlg, IDC_FILE, dat->files[0]);
 
 	EnableWindow(GetDlgItem(hwndDlg, IDOK), fileCount || dirCount);
+	UpdatePreview(hwndDlg, dat);
 }
 
 static void FilenameToFileList(HWND hwndDlg, FileDlgData *dat, const wchar_t *buf)
@@ -233,6 +327,7 @@ static INT_PTR CALLBACK DlgProcSendFile(HWND hwndDlg, UINT msg, WPARAM wParam, L
 			SendDlgItemMessage(hwndDlg, IDC_PROTOCOL, STM_SETICON, LPARAM(Skin_LoadProtoIcon(szProto, ID_STATUS_ONLINE)), 0);
 
 			EnableWindow(GetDlgItem(hwndDlg, IDOK), FALSE);
+			ShowWindow(GetDlgItem(hwndDlg, IDC_PREVIEW), SW_HIDE);
 
 			if (fsd->ppFiles != nullptr && fsd->ppFiles[0] != nullptr) {
 				int totalCount, i;
@@ -296,6 +391,7 @@ static INT_PTR CALLBACK DlgProcSendFile(HWND hwndDlg, UINT msg, WPARAM wParam, L
 			GetDlgItemText(hwndDlg, IDC_FILEDIR, dat->szSavePath, _countof(dat->szSavePath));
 			GetDlgItemText(hwndDlg, IDC_FILE, dat->szFilenames, _countof(dat->szFilenames));
 			GetDlgItemText(hwndDlg, IDC_MSG, dat->szMsg, _countof(dat->szMsg));
+			FreePreview(hwndDlg, dat);
 			FtMgr_AddTransfer(dat);
 			SetWindowLongPtr(hwndDlg, GWLP_USERDATA, 0);
 			DestroyWindow(hwndDlg);
@@ -333,6 +429,8 @@ static INT_PTR CALLBACK DlgProcSendFile(HWND hwndDlg, UINT msg, WPARAM wParam, L
 		Button_FreeIcon_IcoLib(hwndDlg, IDC_HISTORY);
 		Button_FreeIcon_IcoLib(hwndDlg, IDC_USERMENU);
 
+		if (dat)
+			FreePreview(hwndDlg, dat);
 		delete dat;
 		SetWindowLongPtr(hwndDlg, GWLP_USERDATA, 0);
 		return TRUE;

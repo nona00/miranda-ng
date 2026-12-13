@@ -549,6 +549,8 @@ INT_PTR CALLBACK DlgProcFileTransfer(HWND hwndDlg, UINT msg, WPARAM wParam, LPAR
 				if (!dat->send)
 					SetOpenFileButtonStyle(GetDlgItem(hwndDlg, IDC_OPENFILE), 1);
 				SetDlgItemText(hwndDlg, IDCANCEL, TranslateT("Close"));
+				if (ack->result == ACKRESULT_SUCCESS)
+					ShowWindow(GetDlgItem(hwndDlg, IDCANCEL), SW_HIDE);
 				if (dat->hNotifyEvent)
 					UnhookEvent(dat->hNotifyEvent);
 				dat->hNotifyEvent = nullptr;
